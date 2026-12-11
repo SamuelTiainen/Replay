@@ -8,8 +8,10 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+import tempfile
 import threading
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -20,6 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
+from starlette.background import BackgroundTask
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -568,6 +571,8 @@ def get_events():
 class EventCreate(BaseModel):
     name: str
     event_date: date | None = None
+class MediaDownloadRequest(BaseModel):
+    media_ids: list[str]
 
 
 @app.post("/api/events")
@@ -796,4 +801,62 @@ def media(uid: str):
     return FileResponse(
         path,
         media_type=kind
+    )
+
+@app.post("/api/download")
+def download_media(request: MediaDownloadRequest):
+    if not request.media_ids:
+        raise HTTPException(400, "Valitse vähintään yksi media.")
+
+    media_dir = (DATA / "media").resolve()
+    selected_files = []
+    used_names = set()
+
+    for media_id in request.media_ids:
+        row = lookup(media_id)
+
+        path = (media_dir / row["media_file"]).resolve()
+
+        if path.parent != media_dir or not path.is_file():
+            raise HTTPException(404, "Mediatiedostoa ei löytynyt.")
+
+        filename = Path(row["filename"]).name
+        name = filename
+        counter = 2
+
+        while name.lower() in used_names:
+            stem = Path(filename).stem
+            suffix = Path(filename).suffix
+            name = f"{stem} ({counter}){suffix}"
+            counter += 1
+
+        used_names.add(name.lower())
+        selected_files.append((path, name))
+
+    temp_file = tempfile.NamedTemporaryFile(
+        suffix=".zip",
+        dir=DATA,
+        delete=False
+    )
+    zip_path = Path(temp_file.name)
+    temp_file.close()
+
+    try:
+        with zipfile.ZipFile(
+            zip_path,
+            "w",
+            compression=zipfile.ZIP_STORED
+        ) as archive:
+            for path, filename in selected_files:
+                archive.write(path, arcname=filename)
+
+    except Exception:
+        zip_path.unlink(missing_ok=True)
+        raise
+
+    return FileResponse(
+        zip_path,
+        media_type="application/zip",
+        filename="striimaamo-replay-mediat.zip",
+        background=BackgroundTask(zip_path.unlink, missing_ok=True)
     )

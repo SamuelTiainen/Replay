@@ -9,6 +9,6 @@ set "REPLAY_INCOMING_DIR=C:\Users\samue\Striimaamo\Striimaamo - 08 Replay Media\
 echo Kaynnistetaan Striimaamo Replay...
 echo.
 
-python -m uvicorn app.main:app --reload
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 pause

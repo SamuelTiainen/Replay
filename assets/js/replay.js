@@ -1,17 +1,11 @@
 
-const API_BASE = "http://127.0.0.1:8000";
+const API_BASE = "http://192.168.101.101:8000";
 
 let athletes = [];
 
 // Ostoskorin tiedot
-const MEDIA_PRICE = 10;
 let cartItems = [];
-const PURCHASE_KEY = "replay-purchase";
 
-const euroFormat = new Intl.NumberFormat("fi-FI", {
-    style: "currency",
-    currency: "EUR"
-});
 
 // Haetaan tapahtumat palvelimelta
 async function loadEvents() {
@@ -266,9 +260,9 @@ function toggleCart(item) {
 
 
 // Päivitetään ostoskorin sisältö ja kokonaishinta
+// Päivitetään ostoskorin sisältö
 function renderCart() {
     const cartElement = document.getElementById("replay-cart-items");
-    const totalElement = document.getElementById("replay-cart-total");
 
     cartElement.innerHTML = "";
 
@@ -282,9 +276,6 @@ function renderCart() {
             const name = document.createElement("span");
             name.textContent = item.filename;
 
-            const price = document.createElement("strong");
-            price.textContent = euroFormat.format(MEDIA_PRICE);
-
             const removeButton = document.createElement("button");
             removeButton.type = "button";
             removeButton.textContent = "Poista";
@@ -293,46 +284,67 @@ function renderCart() {
                 toggleCart(item);
             });
 
-            row.append(name, price, removeButton);
+            row.append(name, removeButton);
             cartElement.appendChild(row);
         });
     }
 
-    const total = cartItems.length * MEDIA_PRICE;
-    totalElement.textContent = euroFormat.format(total);
-
     const checkoutButton = document.getElementById("replay-checkout");
 
-if (checkoutButton) {
-    checkoutButton.disabled = cartItems.length === 0;
-}
+    if (checkoutButton) {
+        checkoutButton.disabled = cartItems.length === 0;
+    }
 }
 
-// Simuloidaan ostotapahtuma ja siirrytään Oma media -sivulle
-function completePurchase() {
+// Ladataan valitut mediat ZIP-pakettina
+async function completePurchase() {
     if (cartItems.length === 0) {
-        alert("Ostoskorisi on tyhjä.");
+        alert("Valitse ensin ladattavat mediat.");
         return;
     }
 
-    const eventSearch = document.getElementById("event-search");
-    const athleteSearch = document.getElementById("athlete-search");
-
-    const purchase = {
-        eventId: eventSearch.value,
-        eventName: eventSearch.selectedOptions[0].textContent,
-        athleteName: athleteSearch.value.trim(),
-        items: cartItems
-    };
+    const checkoutButton = document.getElementById("replay-checkout");
 
     try {
-        localStorage.setItem(PURCHASE_KEY, JSON.stringify(purchase));
+        checkoutButton.disabled = true;
+        checkoutButton.textContent = "Valmistellaan latausta...";
 
-        window.location.href = "media.html";
+        const response = await fetch(`${API_BASE}/api/download`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                media_ids: cartItems.map(item => item.id)
+            })
+        });
+
+        if (!response.ok) {
+            throw new Error("Medioiden lataaminen epäonnistui.");
+        }
+
+        const blob = await response.blob();
+        const downloadUrl = URL.createObjectURL(blob);
+
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = "striimaamo-replay-mediat.zip";
+
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+
+        setTimeout(() => {
+            URL.revokeObjectURL(downloadUrl);
+        }, 60000);
 
     } catch (error) {
-        console.error("Ostotietojen tallennus epäonnistui:", error);
-        alert("Ostotietojen tallennus epäonnistui.");
+        console.error("ZIP-latausvirhe:", error);
+        alert("Medioiden lataaminen epäonnistui. Yritä uudelleen.");
+
+    } finally {
+        checkoutButton.disabled = cartItems.length === 0;
+        checkoutButton.textContent = "Lataa mediat";
     }
 }
 
@@ -345,8 +357,8 @@ function updateCartButtons() {
         );
 
         button.textContent = isInCart
-            ? "Poista ostoskorista"
-            : "Lisää ostoskoriin";
+            ? "Poista valinta"
+: "Valitse";
 
         button.classList.toggle("in-cart", isInCart);
     });
@@ -417,10 +429,7 @@ function renderMedia(mediaItems) {
 card.appendChild(preview);
 card.appendChild(filename);
 
-// Hinta
-const priceLabel = document.createElement("span");
-priceLabel.className = "replay-media-price";
-priceLabel.textContent = euroFormat.format(MEDIA_PRICE);
+
 
 // Ostoskoripainike
 const cartButton = document.createElement("button");
@@ -434,8 +443,8 @@ const isInCart = cartItems.some(
 );
 
 cartButton.textContent = isInCart
-    ? "Poista ostoskorista"
-    : "Lisää ostoskoriin";
+   ? "Poista valinta"
+: "Valitse";
 
 if (isInCart) {
     cartButton.classList.add("in-cart");
@@ -450,7 +459,6 @@ cartButton.addEventListener("click", event => {
 const actionRow = document.createElement("div");
 actionRow.className = "replay-media-actions";
 
-actionRow.appendChild(priceLabel);
 actionRow.appendChild(cartButton);
 
 card.appendChild(actionRow);
