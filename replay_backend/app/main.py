@@ -123,6 +123,7 @@ def setup():
     print("[REPLAY] INCOMING EXISTS:", INCOMING.exists(), flush=True)
 
 
+
 def link_media_to_athletes():
     with connect() as db:
         media_rows = db.execute(
@@ -136,11 +137,12 @@ def link_media_to_athletes():
         for media in media_rows:
             parts = Path(media["filename"]).stem.split("_")
 
-            if len(parts) < 3:
+            # Tiedostonimen muoto:
+            # YYYYMMDD_Etunimi_Sukunimi_Kamera_Numero
+            if len(parts) < 4:
                 continue
 
             date_text = parts[0]
-            bib_number = parts[1]
 
             if len(date_text) != 8 or not date_text.isdigit():
                 continue
@@ -152,32 +154,82 @@ def link_media_to_athletes():
             except ValueError:
                 continue
 
+            # Nimi on päivämäärän ja kameratunnisteen välissä.
+            name_parts = parts[1:-2]
+            athlete_name = " ".join(name_parts).strip()
+
+            if not any(char.isalpha() for char in athlete_name):
+                continue
+
             for event in events:
                 if event["event_date"] != media_date:
                     continue
 
-                athlete = db.execute(
+                # Etsitään urheilija tietokannasta nimen perusteella.
+                athletes = db.execute(
+                    "SELECT id, name FROM athletes"
+                ).fetchall()
+
+                athlete = next(
+                    (
+                        row for row in athletes
+                        if row["name"].strip().casefold()
+                        == athlete_name.casefold()
+                    ),
+                    None
+                )
+
+                # Luodaan urheilija automaattisesti, jos häntä ei löydy.
+                if athlete is None:
+                    athlete_id = uuid.uuid4().hex
+                    created_at = datetime.now(timezone.utc).isoformat()
+
+                    db.execute(
+                        """
+                        INSERT INTO athletes (id, name, created_at)
+                        VALUES (?, ?, ?)
+                        """,
+                        (athlete_id, athlete_name, created_at)
+                    )
+                else:
+                    athlete_id = athlete["id"]
+
+                # Lisätään urheilija tapahtumaan, jos hän ei ole siellä.
+                event_athlete = db.execute(
                     """
                     SELECT athlete_id
                     FROM event_athletes
-                    WHERE event_id = ? AND bib_number = ?
+                    WHERE event_id = ? AND athlete_id = ?
                     """,
-                    (event["id"], bib_number)
+                    (event["id"], athlete_id)
                 ).fetchone()
 
-                if not athlete:
-                    continue
+                if not event_athlete:
+                    db.execute(
+                        """
+                        INSERT INTO event_athletes
+                        (event_id, athlete_id, bib_number)
+                        VALUES (?, ?, ?)
+                        """,
+                        (
+                            event["id"],
+                            athlete_id,
+                            "AUTO-" + uuid.uuid4().hex
+                        )
+                    )
 
+                # Yhdistetään media urheilijaan.
                 db.execute(
                     """
                     INSERT OR IGNORE INTO media_athletes
                     (media_id, event_id, athlete_id)
                     VALUES (?, ?, ?)
                     """,
-                    (media["id"], event["id"], athlete["athlete_id"])
+                    (media["id"], event["id"], athlete_id)
                 )
 
         db.commit()
+
 
 def file_digest(path):
     digest = hashlib.sha256()
@@ -400,6 +452,7 @@ def watcher():
 
             for path in INCOMING.iterdir():
 
+
                 if (
                     not path.is_file()
                     or path.is_symlink()
@@ -551,61 +604,7 @@ def create_event(event: EventCreate):
         "event_date": event.event_date.isoformat() if event.event_date else None
     }
 
-class AthleteCreate(BaseModel):
-    name: str
-    bib_number: str
 
-
-@app.post("/api/events/{event_id}/athletes")
-def create_athlete(event_id: str, athlete: AthleteCreate):
-    name = athlete.name.strip()
-    bib_number = athlete.bib_number.strip()
-
-    if not name or not bib_number:
-        raise HTTPException(400, "Nimi tai kilpailunumero puuttuu.")
-
-    with connect() as db:
-        event = db.execute(
-            "SELECT id FROM events WHERE id=?",
-            (event_id,)
-        ).fetchone()
-
-        if not event:
-            raise HTTPException(404, "Tapahtumaa ei löydy.")
-
-        athlete_id = uuid.uuid4().hex
-        created_at = datetime.now(timezone.utc).isoformat()
-
-        try:
-            db.execute(
-                """
-                INSERT INTO athletes (id, name, created_at)
-                VALUES (?, ?, ?)
-                """,
-                (athlete_id, name, created_at)
-            )
-
-            db.execute(
-                """
-                INSERT INTO event_athletes
-                (event_id, athlete_id, bib_number)
-                VALUES (?, ?, ?)
-                """,
-                (event_id, athlete_id, bib_number)
-            )
-
-        except sqlite3.IntegrityError:
-            raise HTTPException(
-                409,
-                "Tämä kilpailunumero on jo käytössä tässä tapahtumassa."
-            )
-
-    return {
-        "id": athlete_id,
-        "name": name,
-        "bib_number": bib_number,
-        "event_id": event_id
-    }
 
 
 @app.get("/api/events/{event_id}/athletes/media")
@@ -615,7 +614,6 @@ def get_athlete_media(event_id: str):
             """
             SELECT
                 a.name,
-                ea.bib_number,
                 COUNT(DISTINCT ma.media_id) AS media_count,
                 GROUP_CONCAT(DISTINCT m.filename) AS filenames
             FROM event_athletes ea
@@ -625,8 +623,8 @@ def get_athlete_media(event_id: str):
                 AND ma.athlete_id = ea.athlete_id
             LEFT JOIN media m ON m.id = ma.media_id
             WHERE ea.event_id = ?
-            GROUP BY a.id, a.name, ea.bib_number
-            ORDER BY ea.bib_number
+            GROUP BY a.id, a.name
+            ORDER BY a.name
             """,
             (event_id,)
         ).fetchall()
@@ -644,8 +642,7 @@ def get_event_athletes(event_id: str, search: str = ""):
             """
             SELECT
                 a.id,
-                a.name,
-                ea.bib_number
+                a.name
             FROM event_athletes ea
             JOIN athletes a ON a.id = ea.athlete_id
             WHERE ea.event_id = ?
