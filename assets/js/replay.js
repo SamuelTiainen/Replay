@@ -1,5 +1,5 @@
 
-const API_BASE = "http://192.168.101.101:8000";
+const API_BASE = "";
 
 let athletes = [];
 
