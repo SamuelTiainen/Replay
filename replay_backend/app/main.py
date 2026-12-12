@@ -69,6 +69,18 @@ def setup():
             )
         """)
 
+              # Lisätään tapahtumille julkaisutila.
+        event_columns = [
+            row["name"]
+            for row in db.execute("PRAGMA table_info(events)").fetchall()
+        ]
+
+        if "status" not in event_columns:
+            db.execute("""
+                ALTER TABLE events
+                ADD COLUMN status TEXT NOT NULL DEFAULT 'draft'
+            """)
+
         db.execute("""
             CREATE TABLE IF NOT EXISTS events (
                 id TEXT PRIMARY KEY,
@@ -77,6 +89,18 @@ def setup():
                 created_at TEXT NOT NULL
             )
         """)
+                # Lisätään tapahtumille julkaisutila.
+        event_columns = [
+            row["name"]
+            for row in db.execute("PRAGMA table_info(events)").fetchall()
+        ]
+
+        if "status" not in event_columns:
+            db.execute("""
+                ALTER TABLE events
+                ADD COLUMN status TEXT NOT NULL DEFAULT 'draft'
+            """)
+
 
         
         db.execute("""
@@ -562,7 +586,12 @@ def health():
 def get_events():
     with connect() as db:
         rows = db.execute(
-            "SELECT id, name, event_date FROM events ORDER BY event_date DESC"
+            """
+            SELECT id, name, event_date
+            FROM events
+            WHERE status = 'published'
+            ORDER BY event_date DESC
+            """
         ).fetchall()
 
     return {
@@ -589,8 +618,8 @@ def create_event(event: EventCreate):
         with connect() as db:
             db.execute(
                 """
-                INSERT INTO events (id, name, event_date, created_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO events (id, name, event_date, created_at, status)
+                VALUES (?, ?, ?, ?, 'draft')
                 """,
                 (
                     event_id,
