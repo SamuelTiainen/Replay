@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 import sqlite3
 import tempfile
@@ -17,7 +18,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from pydantic import BaseModel
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -30,6 +31,25 @@ DATA = Path(os.environ.get("REPLAY_DATA_DIR", str(ROOT / "data"))).resolve()
 INCOMING = Path(os.environ.get("REPLAY_INCOMING_DIR", str(ROOT / "incoming"))).resolve()
 
 DB = DATA / "replay.sqlite3"
+REPLAY_ADMIN_SECRET = os.environ.get("REPLAY_ADMIN_SECRET", "")
+
+
+def verify_admin_secret(
+    x_replay_secret: str = Header(default="", alias="X-Replay-Secret")
+):
+    if not REPLAY_ADMIN_SECRET:
+        raise HTTPException(
+            status_code=503,
+            detail="Replay admin secret is not configured."
+        )
+
+    if not hmac.compare_digest(x_replay_secret, REPLAY_ADMIN_SECRET):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid Replay admin secret."
+        )
+
+    return True
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -604,7 +624,7 @@ class MediaDownloadRequest(BaseModel):
     media_ids: list[str]
 
 
-@app.post("/api/events")
+@app.post("/api/events", dependencies=[Depends(verify_admin_secret)])
 def create_event(event: EventCreate):
     name = event.name.strip()
 
